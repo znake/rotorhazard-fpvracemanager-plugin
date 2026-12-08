@@ -19,7 +19,7 @@ Der Server erzeugt pro Provider und aktivem Heat ein Assignment mit `assignmentI
 
 | Voraussetzung | Details |
 |---|---|
-| RotorHazard | 4.5 oder neuer; `manifest.json` verlangt RHAPI 1.7 |
+| RotorHazard | 4.5.1 oder neuer; `manifest.json` verlangt RHAPI 1.7 |
 | Python | 3.9 oder neuer; das Paket nutzt nur die Standardbibliothek, RotorHazard-Module werden erst in `initialize()` geladen |
 | Erreichbare Basis-URL | Absolute `http(s)`-URL des Race Managers, zum Beispiel `https://racemanager.fpvooe.com`; in Produktion HTTPS |
 | Zeitnahme-Modus | Im Rennen muss unter „Zeitnahme“ die Option „Externer Timer“ gewählt sein |
