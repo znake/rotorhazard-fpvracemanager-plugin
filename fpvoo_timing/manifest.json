@@ -1,0 +1,7 @@
+{
+  "name": "fpvoo_timing",
+  "version": "0.1.0",
+  "required_rhapi_version": "1.7",
+  "description": "Polls FPVOOE Race Manager timing assignments and reports RotorHazard results as candidates",
+  "author": "FPVOOE"
+}

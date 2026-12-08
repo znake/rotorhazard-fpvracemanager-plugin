@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+state.json
+state.json.tmp
+.DS_Store
+qa/
+HANDOFF-*.md
+REVIEW-*.md
