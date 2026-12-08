@@ -69,7 +69,7 @@ reaches 20, so changes ripple by module rather than by symbol.
   its idempotency key or row order — retries must be byte-identical.
 - NEVER emit `null` or `0` for an unmeasured value; omit the field.
 - NEVER persist a mapping before the provisioning ack succeeded.
-- NEVER commit `qa/`, `HANDOFF-*.md`, `REVIEW-*.md` (all gitignored artefacts).
+- NEVER commit `qa/`, `HANDOFF-*.md`, `REVIEW-*.md`, `.omo/` (all gitignored artefacts).
 - NEVER translate the README: it is the operator-facing spec in German.
 
 ## COMMANDS

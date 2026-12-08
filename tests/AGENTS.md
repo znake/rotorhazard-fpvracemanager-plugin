@@ -65,4 +65,4 @@ Changing the `Plugin` constructor signature means updating both doubles at once.
 - NEVER let `FakeRH` import RotorHazard or mirror unused API — it copies only
   what the plugin touches, and that must stay true.
 - NEVER add a third-party test dependency or a fixed port.
-- NEVER commit `qa/`, `HANDOFF-*.md`, `REVIEW-*.md` (gitignored by design).
+- NEVER commit `qa/`, `HANDOFF-*.md`, `REVIEW-*.md`, `.omo/` (gitignored by design).

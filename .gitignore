@@ -6,3 +6,4 @@ state.json.tmp
 qa/
 HANDOFF-*.md
 REVIEW-*.md
+.omo/
