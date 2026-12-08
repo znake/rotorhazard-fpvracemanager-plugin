@@ -40,6 +40,12 @@ AID_E = "0e000000-0000-4000-8000-00000000000e"
 RID_E = "e1e1e1e1-5555-4555-8555-eeeeeeeeeeee"
 AID_F = "0f000000-0000-4000-8000-00000000000f"
 RID_F = "f1f1f1f1-6666-4666-8666-ffffffffffff"
+AID_H = "1a000000-0000-4000-8000-00000000000a"
+RID_H = "a1a1a1a1-7777-4777-8777-aaaaaaaaaaaa"
+AID_G = "07000000-0000-4000-8000-000000000007"
+RID_G = "71717171-8888-4888-8888-777777777777"
+AID_I = "09000000-0000-4000-8000-000000000009"
+RID_I = "91919191-9999-4999-8999-999999999999"
 
 SLOT_PROFILES = (
     ("aa000001-0000-4000-8000-000000000001", "Alpha", 1, 5658),
@@ -84,11 +90,15 @@ class EndToEndTestCase(unittest.TestCase):
         self.rh.config.set("FPVOOE", "fpvoo_enabled", 1)
         self.plugin: Optional[Plugin] = None
         self.logger: Optional[logging.Logger] = None
+        self.monotonic_value = 0.0
 
     def tearDown(self) -> None:
         if self.plugin is not None:
             self.plugin.stop()
         self.server.stop()
+
+    def _monotonic(self) -> float:
+        return self.monotonic_value
 
     def _start_plugin(self, qa_dir: Optional[Path] = None) -> Plugin:
         log_path = qa_dir / "plugin.log" if qa_dir is not None else self.tmp_path / "plugin.log"
@@ -107,6 +117,7 @@ class EndToEndTestCase(unittest.TestCase):
             heat_advance_none="none",
             state_path=self.state_path,
             logger=logger,
+            monotonic=self._monotonic,
         )
         return self.plugin
 
@@ -233,6 +244,8 @@ class EndToEndTestCase(unittest.TestCase):
         self.assertEqual(frequencies["b"][:4], ["R", "R", "R", "R"])
         self.assertEqual(frequencies["c"][:4], [1, 3, 6, 8])
         self.assertEqual(self.rh.ui.broadcast_count, 1)
+        self.assertEqual(self.rh.ui.pilot_broadcast_count, 1)
+        self.assertEqual(self.rh.ui.raceclass_broadcast_count, 1)
 
         acks = [request for request in self.server.requests if request["path"].endswith("/ack")]
         self.assertEqual(len(acks), 1)
@@ -319,6 +332,7 @@ class EndToEndTestCase(unittest.TestCase):
             self.state_path.read_text(encoding="utf-8"), encoding="utf-8"
         )
 
+        self.monotonic_value += 7.0
         self.plugin.deliver_pending()
 
         evidence = self._evidence_requests(AID_C)
@@ -463,6 +477,90 @@ class EndToEndTestCase(unittest.TestCase):
         status, body = self._post_evidence(AID_F, valid, "fpvoo-%s-other-key" % AID_F)
         self.assertEqual(status, 409)
         self.assertEqual(body["code"], "EVIDENCE_ALREADY_EXISTS")
+
+    def test_h_first_lap_format_keeps_all_crossings_as_laps(self) -> None:
+        self.server.push_assignment(self._assignment(AID_H, RID_H, heat_number=9))
+        qa_dir = REPO_ROOT / "qa" / (
+            "first-lap-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        )
+        qa_dir.mkdir(parents=True, exist_ok=True)
+        self._start_plugin(qa_dir=qa_dir)
+        self.plugin.poll_once()
+        heat = self._only_heat("FPVOOE 9 %s" % RID_H[:8])
+
+        race_id = self.rh.save_race(heat.id, four_pilot_laps(), first_lap_start=True)
+        self.plugin.on_laps_save({"race_id": race_id})
+
+        evidence = self._evidence_requests(AID_H)
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]["response_status"], 202)
+        row = evidence[0]["body_json"]["rows"][0]
+        self.assertEqual(row["lapTimesMs"], [100, 200, 300, 400])
+        self.assertNotIn("holeshotMs", row)
+        self.assertEqual(row["totalTimeMs"], 1000)
+        self.assertEqual(row["declaredPosition"], 1)
+        self.assertEqual(row["declaredStatus"], "finished")
+        requests_path = self.server.write_requests_jsonl(qa_dir / "requests.jsonl")
+        print("first-lap requests.jsonl: %s" % requests_path.resolve())
+
+    def test_g_rejected_body_is_blocked_not_dropped(self) -> None:
+        self.server.push_assignment(self._assignment(AID_G, RID_G, heat_number=4))
+        qa_dir = REPO_ROOT / "qa" / (
+            "blocked-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        )
+        qa_dir.mkdir(parents=True, exist_ok=True)
+        self._start_plugin(qa_dir=qa_dir)
+        self.plugin.poll_once()
+        heat = self._only_heat("FPVOOE 4 %s" % RID_G[:8])
+        race_id = self.rh.save_race(heat.id, four_pilot_laps())
+        self.server.fail_next_evidence(400, "VALIDATION_FAILED")
+
+        self.plugin.on_laps_save({"race_id": race_id})
+
+        evidence = self._evidence_requests(AID_G)
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]["response_status"], 400)
+        key = "fpvoo-%s-%s" % (AID_G, race_id)
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertIn(key, state["pending"])
+        self.assertEqual(state["pending"][key]["blockedReason"], "HTTP_400_VALIDATION_FAILED")
+
+        self.monotonic_value += 60.0
+        self.plugin.deliver_pending()
+        self.assertEqual(len(self._evidence_requests(AID_G)), 1)
+        self.server.write_requests_jsonl(qa_dir / "requests.jsonl")
+        (qa_dir / "state.json").write_text(
+            self.state_path.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        print("blocked state.json: %s" % (qa_dir / "state.json").resolve())
+
+    def test_i_saved_heat_is_not_reused_after_state_loss(self) -> None:
+        self.server.push_assignment(self._assignment(AID_I, RID_I, heat_number=11))
+        self._start_plugin()
+        self.plugin.poll_once()
+        base_name = "FPVOOE 11 %s" % RID_I[:8]
+        heat = self._only_heat(base_name)
+        old_slots = {slot.node_index: slot.pilot_id for slot in self.rh.heat_slots(heat.id)}
+        self.rh.save_race(heat.id, four_pilot_laps())
+
+        second = Plugin(
+            self.rh,
+            assign_method="assign",
+            heat_advance_none="none",
+            state_path=self.tmp_path / "state-second.json",
+            logger=self.logger,
+            monotonic=self._monotonic,
+        )
+        second.poll_once()
+
+        self.assertEqual(
+            sorted(item.name for item in self.rh.db.heats), [base_name, base_name + " #2"]
+        )
+        self.assertEqual(
+            {slot.node_index: slot.pilot_id for slot in self.rh.heat_slots(heat.id)},
+            old_slots,
+        )
+        second.stop()
 
 
 if __name__ == "__main__":

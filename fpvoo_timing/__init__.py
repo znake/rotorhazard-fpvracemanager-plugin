@@ -25,7 +25,7 @@ def initialize(rhapi: object) -> None:
         rhapi,
         assign_method=ProgramMethod.ASSIGN,
         heat_advance_none=HeatAdvanceType.NONE,
-        state_path=Path(__file__).with_name("state.json"),
+        state_path=Path(__file__).resolve().parent.parent.parent / "fpvoo_timing_state.json",
         logger=logging.getLogger("fpvoo_timing"),
     )
 
@@ -34,7 +34,8 @@ def initialize(rhapi: object) -> None:
 
     rhapi.events.on(Evt.STARTUP, _start, unique=True, name="fpvoo_timing_startup")
     rhapi.events.on(
-        Evt.SHUTDOWN, lambda _args: plugin.stop(), unique=True, name="fpvoo_timing_shutdown"
+        Evt.SHUTDOWN, lambda _args: plugin.stop(), priority=99, unique=True,
+        name="fpvoo_timing_shutdown"
     )
     rhapi.events.on(
         Evt.LAPS_SAVE, plugin.on_laps_save, unique=True, name="fpvoo_timing_laps_save"

@@ -1,3 +1,4 @@
+# noqa: SIZE_OK — atomic JSON store and its record codec are one persistence decision; splitting would leak the codec.
 """Durable mapping and outbox state for the FPVOOE bridge.
 
 State is a single JSON file written atomically (temp file, flush, fsync,
@@ -10,6 +11,7 @@ import contextlib
 import json
 import os
 import tempfile
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -62,6 +64,7 @@ class PendingEntry:
     idempotency_key: str
     body: bytes
     created_at: str
+    blocked_reason: Optional[str] = None
 
 
 class StateStore:
@@ -69,6 +72,7 @@ class StateStore:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self._lock = threading.RLock()
         self._mappings: dict = {}
         self._pending: dict = {}
         self.load()
@@ -107,6 +111,10 @@ class StateStore:
 
     def save(self) -> None:
         """Write the whole state atomically so a crash never leaves a partial file."""
+        with self._lock:
+            self._write()
+
+    def _write(self) -> None:
         payload = {
             "version": STATE_VERSION,
             "mappings": {key: _mapping_to_dict(value) for key, value in self._mappings.items()},
@@ -134,47 +142,65 @@ class StateStore:
 
     def get_mapping(self, assignment_id: str) -> Optional[MappingRecord]:
         """Return the mapping for an assignment, if one was provisioned."""
-        return self._mappings.get(assignment_id)
+        with self._lock:
+            return self._mappings.get(assignment_id)
 
     def put_mapping(self, record: MappingRecord) -> None:
         """Insert or replace one mapping and persist the state."""
-        self._mappings[record.assignment_id] = record
-        self.save()
+        with self._lock:
+            self._mappings[record.assignment_id] = record
+            self.save()
 
     def mapping_for_heat(self, heat_id: int) -> Optional[MappingRecord]:
         """Return the most recently stored mapping for a RotorHazard heat."""
         if not isinstance(heat_id, int) or isinstance(heat_id, bool):
             return None
-        for record in reversed(tuple(self._mappings.values())):
-            if record.heat_id == heat_id:
-                return record
+        with self._lock:
+            for record in reversed(tuple(self._mappings.values())):
+                if record.heat_id == heat_id:
+                    return record
         return None
 
     def mark_reported(self, assignment_id: str, saved_race_id: int) -> bool:
         """Record a saved race as reported; return whether the record changed."""
-        record = self._mappings.get(assignment_id)
-        if record is None or saved_race_id in record.reported_saved_race_ids:
-            return False
-        updated = replace(
-            record,
-            reported_saved_race_ids=record.reported_saved_race_ids + (int(saved_race_id),),
-        )
-        self._mappings[assignment_id] = updated
-        self.save()
-        return True
+        with self._lock:
+            record = self._mappings.get(assignment_id)
+            if record is None or saved_race_id in record.reported_saved_race_ids:
+                return False
+            updated = replace(
+                record,
+                reported_saved_race_ids=record.reported_saved_race_ids + (int(saved_race_id),),
+            )
+            self._mappings[assignment_id] = updated
+            self.save()
+            return True
 
     def add_pending(self, entry: PendingEntry) -> bool:
         """Queue one evidence entry; an existing key keeps its original bytes."""
-        if entry.idempotency_key in self._pending:
-            return False
-        _pending_to_dict(entry)
-        self._pending[entry.idempotency_key] = entry
-        self.save()
-        return True
+        with self._lock:
+            if entry.idempotency_key in self._pending:
+                return False
+            _pending_to_dict(entry)
+            self._pending[entry.idempotency_key] = entry
+            self.save()
+            return True
 
     def pending_entries(self) -> Tuple[PendingEntry, ...]:
-        """Return pending evidence entries in insertion order."""
-        return tuple(self._pending.values())
+        """Return deliverable pending entries in insertion order."""
+        with self._lock:
+            return tuple(
+                entry for entry in self._pending.values() if entry.blocked_reason is None
+            )
+
+    def block_pending(self, key: str, reason: str) -> bool:
+        """Keep a rejected body for inspection and stop automatic retries."""
+        with self._lock:
+            entry = self._pending.get(key)
+            if entry is None:
+                return False
+            self._pending[key] = replace(entry, blocked_reason=reason)
+            self.save()
+            return True
 
     def confirm_pending(self, key: str) -> bool:
         """Remove a delivered entry and persist the state."""
@@ -185,11 +211,12 @@ class StateStore:
         return self._remove_pending(key)
 
     def _remove_pending(self, key: str) -> bool:
-        if key not in self._pending:
-            return False
-        del self._pending[key]
-        self.save()
-        return True
+        with self._lock:
+            if key not in self._pending:
+                return False
+            del self._pending[key]
+            self.save()
+            return True
 
 
 def _mapping_to_dict(record: MappingRecord) -> dict:
@@ -257,6 +284,7 @@ def _pending_to_dict(entry: PendingEntry) -> dict:
         "idempotencyKey": entry.idempotency_key,
         "body": body,
         "createdAt": entry.created_at,
+        **({} if entry.blocked_reason is None else {"blockedReason": entry.blocked_reason}),
     }
 
 
@@ -272,6 +300,7 @@ def _pending_from_dict(key: str, raw: object) -> PendingEntry:
         idempotency_key=_text(raw, "idempotencyKey"),
         body=body.encode("utf-8"),
         created_at=_text(raw, "createdAt"),
+        blocked_reason=_optional_text(raw, "blockedReason"),
     )
 
 

@@ -10,6 +10,7 @@ from fpvoo_timing.observations import (
     RhLap,
     RhPilotRun,
     RhResultRow,
+    is_first_lap_start,
     observations_from_race,
 )
 from fpvoo_timing.state import MappingSlot
@@ -130,15 +131,25 @@ class FirstLapStartTests(unittest.TestCase):
 
 
 class EmptyAndMissingTests(unittest.TestCase):
-    def test_pilot_without_run_is_a_zero_pass_with_position(self) -> None:
+    def test_pilot_without_run_is_unobserved_with_position(self) -> None:
         observations = observations_from_race(
             [mapping(1, pilot_id=101, node=1)], [],
             [result(3, pilot_id=101, node=1)], False, 3, LOGGER,
         )
 
-        self.assertEqual(observations[0].lap_times_ms, ())
+        self.assertFalse(observations[0].observed)
+        self.assertIsNone(observations[0].lap_times_ms)
         self.assertIsNone(observations[0].total_time_ms)
         self.assertEqual(observations[0].declared_position, 3)
+
+    def test_run_without_laps_is_a_zero_pass(self) -> None:
+        observation = observations_from_race(
+            [mapping(0)], [run(0, [])], [], False, 3, LOGGER
+        )[0]
+
+        self.assertTrue(observation.observed)
+        self.assertEqual(observation.lap_times_ms, ())
+        self.assertIsNone(observation.total_time_ms)
 
     def test_pilot_with_only_deleted_laps_is_a_zero_pass(self) -> None:
         laps = [lap(1000, 100, deleted=True), lap(2000, 200, deleted=True)]
@@ -156,7 +167,8 @@ class EmptyAndMissingTests(unittest.TestCase):
         )
 
         self.assertEqual([observation.slot for observation in observations], [0, 1])
-        self.assertEqual(observations[0].lap_times_ms, ())
+        self.assertFalse(observations[0].observed)
+        self.assertIsNone(observations[0].lap_times_ms)
 
     def test_result_row_falls_back_to_node_match(self) -> None:
         observation = observations_from_race(
@@ -182,6 +194,19 @@ class DeclaredPositionTests(unittest.TestCase):
         )[0]
 
         self.assertEqual(observation.declared_position, 4)
+
+
+class FirstLapBehaviorTests(unittest.TestCase):
+    def test_integer_one_is_first_lap(self) -> None:
+        self.assertTrue(is_first_lap_start(1))
+
+    def test_other_integer_values_are_not_first_lap(self) -> None:
+        for behavior in (0, 2, -1, None, "normal", True, False):
+            with self.subTest(behavior=behavior):
+                self.assertFalse(is_first_lap_start(behavior))
+
+    def test_legacy_string_is_accepted(self) -> None:
+        self.assertTrue(is_first_lap_start(" first_lap "))
 
 
 class InputValidationTests(unittest.TestCase):

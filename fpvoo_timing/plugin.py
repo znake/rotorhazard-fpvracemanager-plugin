@@ -1,3 +1,4 @@
+# noqa: SIZE_OK — poll loop, assignment lifecycle and ack rules are one orchestration unit.
 """RotorHazard-independent bridge loop for FPVOOE timing assignments.
 
 The plugin polls the public timing API and provisions RotorHazard heats; the
@@ -48,6 +49,7 @@ class Plugin:
         state_path: Path,
         logger: Optional[logging.Logger] = None,
         clock: Optional[object] = None,
+        monotonic: Optional[object] = None,
     ) -> None:
         self.rhapi = rhapi
         self.assign_method = assign_method
@@ -57,7 +59,8 @@ class Plugin:
         self.state = StateStore(Path(state_path))
         self.provisioner = Provisioner(rhapi, assign_method, heat_advance_none, self.logger)
         self.evidence = EvidenceService(
-            rhapi, self.state, self.logger, self.clock, self._delivery_client
+            rhapi, self.state, self.logger, self.clock, self._delivery_client,
+            monotonic=monotonic,
         )
         self._stop_event = threading.Event()
         self._greenlet = None
@@ -168,13 +171,23 @@ class Plugin:
             if self._ack_failed(client, assignment.assignment_id, error):
                 self._record_failure(assignment, error)
             return
-        if not self._ack_provisioned(client, assignment.assignment_id, provisioned):
+        status = self._ack_provisioned(client, assignment.assignment_id, provisioned)
+        if status is None:
             self.logger.warning("ack not delivered; assignment stays unbound")
             return
-        self._record_success(assignment, provisioned)
+        if 200 <= status < 300:
+            self._record_success(assignment, provisioned)
+            return
+        if status in (409, 410):
+            self._record_failure(
+                assignment,
+                ProvisionError("ACK_REJECTED", "ack returned %s" % status),
+            )
+            return
+        self.logger.warning("ack not delivered status=%s; retrying next poll", status)
 
     def _ack_provisioned(self, client: TimingClient, assignment_id: str,
-                         provisioned: ProvisionedHeat) -> bool:
+                         provisioned: ProvisionedHeat) -> Optional[int]:
         body = {
             "status": "provisioned",
             "externalHeatId": str(provisioned.heat_id),
@@ -188,10 +201,10 @@ class Plugin:
             response = client.post(path, body_bytes=_json_bytes(body))
         except TransportError as error:
             self._log_transport("POST", path, error)
-            return False
+            return None
         self.logger.info("ack assignment=%s heat=%s status=%s",
                          assignment_id, provisioned.heat_id, response.status)
-        return 200 <= response.status < 300
+        return response.status
 
     def _ack_failed(self, client: TimingClient, assignment_id: str, error: ProvisionError) -> bool:
         reason = ("%s: %s" % (error.code, error.message))[:MAX_REASON_LENGTH]

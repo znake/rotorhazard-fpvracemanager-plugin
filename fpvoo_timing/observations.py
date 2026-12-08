@@ -18,6 +18,18 @@ MAX_LAP_TIME_MS: Final = 600_000
 MAX_TOTAL_TIME_MS: Final = 1_799_970
 MAX_DECLARED_POSITION: Final = 4
 FINISHED_STATUS: Final = "finished"
+FIRST_LAP_START_BEHAVIOR: Final = 1
+
+
+def is_first_lap_start(behavior: object) -> bool:
+    """Return whether a RaceFormat.start_behavior value means FIRST_LAP.
+
+    RotorHazard stores the value as an integer (StartBehavior.FIRST_LAP = 1).
+    The string form is accepted for hand-built inputs and older fixtures.
+    """
+    if isinstance(behavior, int) and not isinstance(behavior, bool):
+        return behavior == FIRST_LAP_START_BEHAVIOR
+    return str(behavior).strip().lower() == "first_lap"
 
 
 class ObservationError(Exception):
@@ -70,6 +82,8 @@ class SlotObservation:
     holeshot_ms: Optional[int] = None
     declared_position: Optional[int] = None
     declared_status: Optional[str] = None
+    observed: bool = True
+    reason: Optional[str] = None
 
 
 def observations_from_race(
@@ -106,7 +120,14 @@ def _observation(
     logger: Optional["logging.Logger"],
 ) -> SlotObservation:
     slot = mapping.slot
-    if run is None or not run.laps:
+    if run is None:
+        return SlotObservation(
+            slot=slot,
+            pilot_profile_id=mapping.pilot_profile_id,
+            observed=False,
+            declared_position=position,
+        )
+    if not run.laps:
         return SlotObservation(slot=slot, pilot_profile_id=mapping.pilot_profile_id,
                                lap_times_ms=(), declared_position=position)
     crossings = [lap for lap in run.laps if not lap.deleted]

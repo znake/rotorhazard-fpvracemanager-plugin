@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Final, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -27,12 +29,14 @@ class TransportError(Exception):
         message: str,
         status: Optional[int] = None,
         body: Optional[dict] = None,
+        retry_after: Optional[float] = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
         self.body = body
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,7 @@ class Response:
 
     status: int
     body: Optional[dict]
+    retry_after: Optional[float] = None
 
 
 class TimingClient:
@@ -97,15 +102,18 @@ class TimingClient:
                 "request failed with HTTP %s" % error.code,
                 status=int(error.code),
                 body=body,
+                retry_after=_parse_retry_after(error.headers.get("Retry-After")),
             ) from error
         except (URLError, OSError) as error:
             raise TransportError("NETWORK_ERROR", "network request failed") from error
+        retry_after = _parse_retry_after(response.headers.get("Retry-After"))
         if status == 204 or not raw:
-            return Response(status, None)
+            return Response(status, None, retry_after)
         body = _parse_object(raw)
         if body is None:
-            raise TransportError("INVALID_RESPONSE", "response body is not a JSON object", status=status)
-        return Response(status, body)
+            raise TransportError("INVALID_RESPONSE", "response body is not a JSON object",
+                                  status=status, retry_after=retry_after)
+        return Response(status, body, retry_after)
 
 
 def _parse_object(raw: bytes) -> Optional[dict]:
@@ -130,3 +138,21 @@ def _error_code(body: Optional[dict], status: int) -> str:
         410: "GONE",
         429: "RATE_LIMITED",
     }.get(status, "HTTP_ERROR")
+
+
+def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+    """Parse a Retry-After header in seconds or HTTP-date form."""
+    if value is None:
+        return None
+    text = value.strip()
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            moment = parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        seconds = (moment - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, seconds)

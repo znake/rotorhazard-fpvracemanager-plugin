@@ -75,6 +75,10 @@ def parse_assignment(payload: Mapping[str, Any]) -> Assignment:
     """Parse a timing assignment object into a frozen :class:`Assignment`."""
     if not isinstance(payload, Mapping):
         raise EvidenceError("ASSIGNMENT_NOT_OBJECT", "assignment payload must be an object")
+    version = payload.get("protocolVersion")
+    if version is not None:
+        if not isinstance(version, int) or isinstance(version, bool) or version != PROTOCOL_VERSION:
+            raise EvidenceError("UNSUPPORTED_PROTOCOL_VERSION", "assignment protocolVersion must be 1")
     assignment_id = _required_text(payload, "assignmentId")
     run_id = _required_text(payload, "runId")
     lineup_hash = _required_text(payload, "lineupHash")
@@ -126,14 +130,19 @@ def build_evidence_bytes(
         raise EvidenceError("INVALID_ASSIGNMENT_ID", "assignmentId is required")
     if not getattr(assignment, "lineup_hash", ""):
         raise EvidenceError("INVALID_LINEUP_HASH", "lineupHash is required")
-    rows = [_row_dict(observation) for observation in sorted(observations, key=lambda item: item.slot)]
+    rows = [_row_dict(observation) for observation in sorted(observations, key=lambda item: item.slot)
+            if observation.observed]
+    unobserved = [int(observation.slot) for observation in sorted(observations, key=lambda item: item.slot)
+                  if not observation.observed]
     body = {
         "protocolVersion": PROTOCOL_VERSION,
         "assignmentId": assignment.assignment_id,
         "lineupHash": assignment.lineup_hash,
         "measuredAt": measured_at,
-        "rows": rows,
     }
+    if unobserved:
+        body["unobservedSlots"] = unobserved
+    body["rows"] = rows
     return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
@@ -162,6 +171,8 @@ def _row_dict(observation: Any) -> dict:
         row["declaredPosition"] = int(observation.declared_position)
     if observation.declared_status is not None:
         row["declaredStatus"] = str(observation.declared_status)
+    if observation.reason is not None:
+        row["reason"] = str(observation.reason)
     return row
 
 

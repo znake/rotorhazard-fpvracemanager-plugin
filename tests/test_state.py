@@ -146,6 +146,21 @@ class PendingTests(StateStoreTestCase):
         self.assertEqual(store.pending_entries()[0].body, b'{"first":1}')
         self.assertEqual(StateStore(self.path).pending_entries()[0].body, b'{"first":1}')
 
+    def test_blocked_entry_is_hidden_and_round_trips(self) -> None:
+        store = StateStore(self.path)
+        entry = pending_entry()
+        store.add_pending(entry)
+
+        self.assertTrue(store.block_pending(entry.idempotency_key, "HTTP_400_VALIDATION_FAILED"))
+        self.assertEqual(store.pending_entries(), ())
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            raw["pending"][entry.idempotency_key]["blockedReason"],
+            "HTTP_400_VALIDATION_FAILED",
+        )
+        self.assertEqual(StateStore(self.path).pending_entries(), ())
+        self.assertFalse(store.block_pending("fpvoo-missing", "HTTP_400"))
+
 
 class AtomicWriteTests(StateStoreTestCase):
     def test_write_leaves_no_temporary_file(self) -> None:

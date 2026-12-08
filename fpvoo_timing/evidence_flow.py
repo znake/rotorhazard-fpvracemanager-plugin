@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timezone
 from typing import Callable, Final, Optional
 
 from .evidence import EvidenceError, build_evidence_bytes, idempotency_key
-from .observations import RhLap, RhPilotRun, RhResultRow, observations_from_race
+from .observations import (
+    RhLap,
+    RhPilotRun,
+    RhResultRow,
+    is_first_lap_start,
+    observations_from_race,
+)
 from .state import PendingEntry, StateError, StateStore
 from .transport import TimingClient, TransportError
 
 RETRY: Final = "retry"
 DELIVER: Final = "deliver"
 DROP: Final = "drop"
+EVIDENCE_MIN_INTERVAL_S: Final = 7.0
+BLOCKING_STATUSES: Final = (400, 413, 415, 422)
 _LAPS_FAILURES: Final = (
     EvidenceError, StateError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OSError,
 )
@@ -29,12 +38,15 @@ class EvidenceService:
         logger: logging.Logger,
         clock: Callable[[], object],
         client_provider: Callable[[], Optional[TimingClient]],
+        monotonic: Optional[Callable[[], float]] = None,
     ) -> None:
         self.rhapi = rhapi
         self.state = state
         self.logger = logger
         self.clock = clock
         self.client_provider = client_provider
+        self.monotonic = monotonic or time.monotonic
+        self._next_delivery_at = 0.0
 
     def on_laps_save(self, args: object) -> None:
         """Turn one saved RotorHazard race into a pending evidence upload."""
@@ -44,19 +56,28 @@ class EvidenceService:
             self.logger.warning("laps-save evidence skipped: %s", error)
 
     def deliver_pending(self) -> None:
-        """Resend every pending evidence body with its frozen idempotency key."""
+        """Resend pending evidence bodies, at most one attempt per interval."""
         client = self.client_provider()
         if client is None:
             return
         for entry in self.state.pending_entries():
+            now = self.monotonic()
+            if now < self._next_delivery_at:
+                return
+            self._next_delivery_at = now + EVIDENCE_MIN_INTERVAL_S
             try:
                 response = client.post(
                     entry.path, body_bytes=entry.body, idempotency_key=entry.idempotency_key
                 )
             except TransportError as error:
-                if self._settle(entry, -1 if error.status is None else error.status, error.code):
+                status = -1 if error.status is None else error.status
+                if status == 429 and error.retry_after is not None:
+                    self._next_delivery_at = now + max(error.retry_after, EVIDENCE_MIN_INTERVAL_S)
+                if self._settle(entry, status, error.code):
                     continue
                 return
+            if response.status == 429 and response.retry_after is not None:
+                self._next_delivery_at = now + max(response.retry_after, EVIDENCE_MIN_INTERVAL_S)
             code = _body_code(response.body)
             if 200 <= response.status < 300:
                 self._confirm(entry, "delivered")
@@ -71,6 +92,7 @@ class EvidenceService:
             raise ValueError("laps-save payload must be a dict")
         race_id = args.get("race_id")
         if race_id is None:
+            self.logger.warning("laps-save event without race_id; ignoring")
             return
         saved_race_id = int(race_id)
         race = self.rhapi.db.race_by_id(saved_race_id)
@@ -107,6 +129,12 @@ class EvidenceService:
         self.deliver_pending()
 
     def _settle(self, entry: PendingEntry, status: int, code: str) -> bool:
+        if status in BLOCKING_STATUSES:
+            reason = "HTTP_%s_%s" % (status, code) if code else "HTTP_%s" % status
+            self.state.block_pending(entry.idempotency_key, reason)
+            self.logger.error("evidence blocked assignment=%s status=%s code=%s",
+                              entry.assignment_id, status, code)
+            return True
         outcome = _outcome(status, code)
         if outcome == DELIVER:
             self._confirm(entry, "delivered")
@@ -133,7 +161,8 @@ class EvidenceService:
         for run in self.rhapi.db.pilotruns_by_race(saved_race_id) or ():
             run_id = int(getattr(run, "id"))
             laps = tuple(
-                RhLap(int(getattr(lap, "lap_time")), int(getattr(lap, "lap_time_stamp")),
+                RhLap(int(round(float(getattr(lap, "lap_time")))),
+                      int(round(float(getattr(lap, "lap_time_stamp")))),
                       bool(getattr(lap, "deleted", False)))
                 for lap in self.rhapi.db.laps_by_pilotrun(run_id) or ()
             )
@@ -163,7 +192,7 @@ class EvidenceService:
         except (TypeError, ValueError, LookupError):
             return False
         behavior = getattr(race_format, "start_behavior", None)
-        return str(behavior).strip().lower() == "first_lap"
+        return is_first_lap_start(behavior)
 
     def _iso_now(self) -> str:
         moment = self.clock()

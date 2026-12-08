@@ -204,6 +204,9 @@ class FakeDB:
     def race_by_id(self, race_id: int) -> Optional[SavedRaceMeta]:
         return self._races.get(int(race_id))
 
+    def races_by_heat(self, heat_id: int) -> List[SavedRaceMeta]:
+        return [race for race in self._races.values() if race.heat_id == int(heat_id)]
+
     def pilotruns_by_race(self, race_id: int) -> List[SavedPilotRace]:
         return [run for run in self._runs.values() if run.race_id == int(race_id)]
 
@@ -245,7 +248,7 @@ class FakeDB:
             if heat is None:
                 raise LookupError("heat %s not found" % heat_id)
             self._formats[int(format_id)] = RaceFormat(
-                int(format_id), "first_lap" if first_lap_start else "normal"
+                int(format_id), 1 if first_lap_start else 0
             )
             race = SavedRaceMeta(next(self._ids), int(heat_id), int(format_id))
             self._races[race.id] = race
@@ -295,13 +298,21 @@ class FakeRace:
 
 
 class FakeUI:
-    """The ``rhapi.ui`` subset; counts heat broadcasts."""
+    """The ``rhapi.ui`` subset; counts heat, pilot, and class broadcasts."""
 
     def __init__(self) -> None:
         self.broadcast_count = 0
+        self.pilot_broadcast_count = 0
+        self.raceclass_broadcast_count = 0
 
     def broadcast_heats(self) -> None:
         self.broadcast_count += 1
+
+    def broadcast_pilots(self) -> None:
+        self.pilot_broadcast_count += 1
+
+    def broadcast_raceclasses(self) -> None:
+        self.raceclass_broadcast_count += 1
 
 
 class FakeEvents:

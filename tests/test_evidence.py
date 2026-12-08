@@ -94,6 +94,15 @@ class ParseAssignmentTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "ASSIGNMENT_INVALID")
 
+    def test_rejects_unknown_protocol_version(self) -> None:
+        payload = assignment_payload()
+        payload["protocolVersion"] = 2
+
+        with self.assertRaises(EvidenceError) as raised:
+            parse_assignment(payload)
+
+        self.assertEqual(raised.exception.code, "UNSUPPORTED_PROTOCOL_VERSION")
+
 
 class EvidenceBodyTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -166,6 +175,18 @@ class EvidenceBodyTests(unittest.TestCase):
         )
 
         self.assertEqual([row["slot"] for row in json.loads(rows)["rows"]], [0, 1, 2])
+
+    def test_unobserved_slot_is_listed_and_has_no_row(self) -> None:
+        rows = build_evidence_bytes(
+            self.assignment,
+            [observation(0, lap_times_ms=()), observation(1, lap_times_ms=()),
+             observation(2, observed=False, declared_position=3)],
+            MEASURED_AT,
+        )
+        payload = json.loads(rows)
+
+        self.assertEqual(payload["unobservedSlots"], [2])
+        self.assertEqual([row["slot"] for row in payload["rows"]], [0, 1])
 
     def test_body_is_strict_with_no_null_or_unknown_fields(self) -> None:
         rows = build_evidence_bytes(

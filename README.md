@@ -34,7 +34,7 @@ Ein Rennen im Modus „Externer Timer“ braucht mindestens zwei Piloten. Ein Pr
 2. RotorHazard neu starten.
 3. Im Log nach der Zeile `FPVOOE bridge started` suchen. Sie erscheint, sobald der Poll-Loop nach `Evt.STARTUP` läuft.
 
-Es sind keine Änderungen am RotorHazard-Kern nötig, und es wird kein eingehender Port geöffnet. Der Ordner enthält zusätzlich die Datei `state.json`, sobald das Plugin zum ersten Mal Zustand schreibt. Sie liegt neben `plugin.py` im Plugin-Ordner, nicht im Datenwurzelverzeichnis.
+Es sind keine Änderungen am RotorHazard-Kern nötig, und es wird kein eingehender Port geöffnet. Den Zustand schreibt das Plugin in `<data>/fpvoo_timing_state.json`, also in das Datenverzeichnis der Installation und nicht in den Plugin-Ordner; ein Plugin-Update ersetzt den Ordner, nicht diese Datei.
 
 ## 4. Konfiguration
 
@@ -75,13 +75,13 @@ Scheitert die Provisionierung, sendet das Plugin eine `failed`-Quittung mit gek�
 | Assignment | RotorHazard |
 |---|---|
 | Raceclass | `FPVOOE`, wird bei Bedarf angelegt, Heat-Advance-Typ `NONE` |
-| Heat | `FPVOOE <heatNumber> <runId[:8]>`, wird über Name und Raceclass gesucht oder neu angelegt, `auto_frequency=False` |
+| Heat | `FPVOOE <heatNumber> <runId[:8]>`, wird über Name und Raceclass gesucht oder neu angelegt, `auto_frequency=False`; ein Heat mit gespeicherten Rennen wird nie wiederverwendet, bei Namenskollision entsteht `… #2` |
 | Slot N | Node N; fehlt der Node im Heat, bricht die Provisionierung mit `NODE_MISSING` ab |
 | Pilot | Callsign `FRM-<pilotProfileId[:8]>`; vorhandener Pilot wird wiederverwendet, sonst mit `displayName` als Name angelegt |
 | Sitz | `slot_alter` mit `ProgramMethod.ASSIGN` auf den ermittelten Piloten |
 | Ack-Sitz | `externalSeatId` ist der Node-Index als Text |
 
-Frequenzen werden nur für Slots gesetzt, die im Assignment ein `frequencyMHz` tragen. Geschrieben wird der Eintrag am selben Index im aktiven Frequenzset: `f` auf die Frequenz, `b` auf `R`, `c` auf den passenden Raceband-Kanal. Die Zuordnung lautet 5658 → R1, 5732 → R3, 5843 → R6, 5917 → R8. Ist die Frequenz unbekannt, nutzt das Plugin den mitgelieferten `channel`, sofern er zwischen 1 und 8 liegt. Andere Nodes, Ein- und Ausstiegswerte bleiben unverändert.
+Frequenzen werden nur für Slots gesetzt, die im Assignment ein `frequencyMHz` tragen. Geschrieben wird der Eintrag am selben Index im aktiven Frequenzset: `f` auf die Frequenz, `b` auf `R`, `c` auf den passenden Raceband-Kanal. Die Zuordnung lautet 5658 → R1, 5732 → R3, 5843 → R6, 5917 → R8. Liegt die Frequenz außerhalb dieser vier Werte, aber das Assignment nennt Band `raceband`, setzt das Plugin `b` auf `R` und `c` aus `channel`, sofern er zwischen 1 und 8 liegt. Ohne Raceband-Angabe wird nur `f` gesetzt; `b` und `c` bleiben unverändert. Zu kurze Listen im Frequenzset werden bis zum Node-Index mit `0` (Frequenz) beziehungsweise `null` (Band/Kanal) aufgefüllt. Andere Nodes und Ein-/Ausstiegswerte bleiben unverändert.
 
 Das ist ein bewusster globaler Seiteneffekt: Das aktive Frequenzset gehört der RotorHazard-Instanz, nicht dem einzelnen Heat. Die Änderung wirkt daher auf jeden Heat, der danach mit diesem Set geflogen wird. Nach dem Provisionieren ruft das Plugin immer `broadcast_heats()` auf, auch wenn keine Frequenz geändert wurde.
 
@@ -96,7 +96,7 @@ Das Plugin liest die nicht gelöschten Durchflüge eines Piloten, sortiert sie n
 
 Weitere Regeln:
 
-- Pro Slot entsteht genau eine Zeile, auch wenn der Pilot keinen Lauf oder nur gelöschte Durchflüge hat. Dann ist `lapTimesMs: []` (Zero Pass), ohne Total und ohne Status.
+- Ein Slot ohne Pilotrun wird als `unobservedSlots` gemeldet und bekommt keine Zeile; der Server markiert ihn mit `UNOBSERVED_SLOT`. Ein vorhandener Lauf ohne nicht gelöschte Durchflüge ergibt eine Zeile mit `lapTimesMs: []` (Zero Pass), ohne Total und ohne Status.
 - `declaredPosition` stammt aus der gespeicherten Ergebnistabelle, zuerst über die Pilot-ID, sonst über den Node. Nur ganze Zahlen von 1 bis 4 werden übernommen.
 - `declaredStatus` ist ausschließlich `finished`, und zwar nur dann, wenn die Zahl der gewerteten Runden mindestens `lapsPerHeat` erreicht. Das Plugin sendet kein `dnf`, `dns` oder `dsq`.
 - Es werden höchstens `lapsPerHeat + 1` Durchflüge bei FIRST_LAP und `lapsPerHeat + 2` Durchflüge inklusive Holeshot beim Standardstart behalten; das ergibt in beiden Fällen höchstens `lapsPerHeat + 1` Runden. Mehr Durchflüge werden nach Zeitstempel abgeschnitten und lösen eine Warnung aus.
@@ -108,7 +108,7 @@ Der Envelope hat die Form `{"protocolVersion":1,"assignmentId":…,"lineupHash":
 
 ## 9. Idempotenz und Wiederholung
 
-Der Zustand liegt in `state.json` im Plugin-Ordner, standardmäßig `<data>/plugins/fpvoo_timing/state.json`. Die Datei wird atomar geschrieben (temporäre Datei, `fsync`, `os.replace`) und hat diese Form:
+Der Zustand liegt standardmäßig in `<data>/fpvoo_timing_state.json` im Datenverzeichnis der RotorHazard-Installation. Die Datei wird atomar geschrieben (temporäre Datei, `fsync`, `os.replace`) und hat diese Form:
 
 ```json
 {
@@ -138,7 +138,7 @@ Der Zustand liegt in `state.json` im Plugin-Ordner, standardmäßig `<data>/plug
 }
 ```
 
-Der Schlüssel lautet `fpvoo-<assignmentId>-<savedRaceId>`, wobei `savedRaceId` die RotorHazard-Datenbank-ID des gespeicherten Laufs ist. Der Body wird genau einmal aus den Messwerten gebaut und als UTF-8-Text gespeichert. Jeder Wiederholungsversuch sendet dieselben Bytes; ein Neu-Serialisieren findet nicht statt. Eine bereits gemeldete `savedRaceId` wird zusätzlich in `reportedSavedRaceIds` vermerkt und nicht erneut eingereiht.
+Der Schlüssel lautet `fpvoo-<assignmentId>-<savedRaceId>`, wobei `savedRaceId` die RotorHazard-Datenbank-ID des gespeicherten Laufs ist. Der Body wird genau einmal aus den Messwerten gebaut und als UTF-8-Text gespeichert. Jeder Wiederholungsversuch sendet dieselben Bytes; ein Neu-Serialisieren findet nicht statt. Eine bereits gemeldete `savedRaceId` wird zusätzlich in `reportedSavedRaceIds` vermerkt und nicht erneut eingereiht. Blockierte Einträge tragen zusätzlich `blockedReason` und werden nicht automatisch erneut gesendet.
 
 Nach `LAPS_SAVE` wird die Evidence sofort eingereiht und zugestellt. Zusätzlich läuft die Zustellung offener Einträge in jedem Poll-Zyklus. Die Antwort wird so behandelt:
 
@@ -148,12 +148,13 @@ Nach `LAPS_SAVE` wird die Evidence sofort eingereiht und zugestellt. Zusätzlich
 | `409 EVIDENCE_ALREADY_EXISTS` | Wie zugestellt: markieren und entfernen |
 | `409 IDEMPOTENCY_MISMATCH`, `409 ASSIGNMENT_SUPERSEDED`, `409 LINEUP_MISMATCH`, `409 CONFLICT` | Endgültig verworfen, Warnung im Log |
 | `404`, `410` | Endgültig verworfen, Warnung im Log |
-| Andere `4xx` (zum Beispiel `400`, `413`, `415`, `422`) | Endgültig verworfen, Warnung im Log |
-| `401`, `403`, `429`, `5xx` | Bleibt offen, neuer Versuch im nächsten Zyklus; die Schleife stoppt für diesen Zyklus |
+| `400`, `413`, `415`, `422` | Blockiert: Body bleibt unter `blockedReason` in `state.json`, kein automatischer Retry, Fehler im Log |
+| `401`, `403`, `429`, `5xx` | Bleibt offen, neuer Versuch im nächsten Zyklus; `Retry-After` wird beachtet, sonst 7 s; die Schleife stoppt für diesen Zyklus |
 | `408`, `425` | Bleibt offen, nächster Eintrag wird weiter versucht |
 | Netzwerkfehler | Bleibt offen, neuer Versuch im nächsten Zyklus |
+| Andere `4xx` (zum Beispiel `405`, `414`) | Endgültig verworfen, Warnung im Log |
 
-Ein `409 EVIDENCE_ALREADY_EXISTS` bedeutet, dass der Server den Lauf bereits als Kandidat hat. Das Plugin behandelt das als Erfolg, weil ein erneuter Upload nichts ändern würde.
+Ein `409 EVIDENCE_ALREADY_EXISTS` bedeutet, dass der Server den Lauf bereits als Kandidat hat. Das Plugin behandelt das als Erfolg, weil ein erneuter Upload nichts ändern würde. Evidence wird höchstens einmal alle 7 Sekunden versucht (rund 8,5 Uploads pro Minute, unter dem Limit von 10); ein `Retry-After` des Servers verlängert diese Pause.
 
 `state.json` nur löschen, wenn auch die zugehörigen RotorHazard-Daten zurückgesetzt werden. Sonst kann ein alter `heatId` auf einen neu vergebenen Heat zeigen; die daraus gebaute Evidence passt nicht zum aktuellen Assignment und wird vom Server mit `409` oder `410` abgelehnt. Bei einer reinen Plugin-Aktualisierung die Datei behalten. Ist sie beschädigt oder hat sie eine unbekannte Version, startet der Zustandsspeicher nicht; dann Datei sichern, entfernen und RotorHazard neu starten.
 
@@ -167,6 +168,7 @@ Ein `409 EVIDENCE_ALREADY_EXISTS` bedeutet, dass der Server den Lauf bereits als
 | Runden pro Heat | 3 (`lapsPerHeat`) | API v1 |
 | Requests pro Provider | 120 pro Minute | API v1 |
 | Evidence-Uploads pro Provider | 10 pro Minute | API v1 |
+| Evidence-Versuche des Plugins | höchstens einer alle 7 s (ca. 8,5/min), `Retry-After` wird beachtet | Plugin |
 | Payload-Prüfungen pro Provider | 30 pro Minute (nutzt dieses Plugin nicht) | API v1 |
 | Einzelne Runde | höchstens 600.000 ms | Plugin und API v1 |
 | Gesamtzeit und Holeshot | höchstens 1.799.970 ms | Plugin und API v1 |
@@ -198,6 +200,7 @@ Das Plugin hat keinen eigenen Rate-Limiter. Bei 3 Sekunden Poll sind das rund 20
 | Evidence wird mit `410` verworfen | Assignment ist abgelaufen; solange der Heat aktiv ist, holt der nächste Poll einen neuen Lauf |
 | Evidence wird mit `409 IDEMPOTENCY_MISMATCH` verworfen | Derselbe Schlüssel wurde mit anderen Bytes verwendet; `state.json` nicht bearbeiten, Lauf neu fliegen lassen |
 | Evidence wird mit `409 ASSIGNMENT_SUPERSEDED` verworfen | Der Lauf wurde ersetzt; die Rennleitung muss den neuen Lauf fliegen |
+| Evidence bleibt mit `blockedReason` liegen | Der Server hat den Envelope mit `400`/`413`/`415`/`422` abgelehnt; der Body ist in `state.json` aufbewahrt, wird aber nicht automatisch wiederholt. Ursache beheben und den Eintrag nach Absprache entfernen |
 | Provisionierung scheitert mit `NODE_MISSING` | Der Heat hat den benötigten Node nicht; RotorHazard-Konfiguration prüfen |
 | Provisionierung scheitert mit `FREQUENCY_SET_UNREADABLE` | Kein aktives Frequenzset oder unerwartetes Format; Frequenzset in RotorHazard prüfen und neu setzen |
 | Heat wird angelegt, aber es kommt keine Evidence | Der Lauf wurde in einem anderen Heat gestartet oder nie gespeichert. Es zählt nur `LAPS_SAVE` eines Laufs, dessen `heat_id` zu einem gespeicherten Mapping passt |
@@ -222,18 +225,18 @@ cd /path/to/rotorhazard-fpvracemanager-plugin
 python3 -m unittest discover -s tests -v
 ```
 
-Der Lauf umfasst 49 Tests in vier Modulen; die beiden Test-Doubles liegen neben den Tests:
+Der Lauf umfasst 59 Tests in vier Modulen; die beiden Test-Doubles liegen neben den Tests:
 
 | Datei | Prüft |
 |---|---|
 | `tests/test_evidence.py` | Assignment-Parsing, Pflichtfelder, doppelte Slots, Envelope-Form, striktes JSON ohne `null`, Slot-Reihenfolge, stabile Bytes, Idempotency-Key |
 | `tests/test_observations.py` | Holeshot und Runden beim Standardstart, FIRST_LAP, Zero Pass, partielle Runden, gelöschte Durchflüge, ungültige und zu lange Runden, Kürzung, Position 1 bis 4, Node-Fallback |
 | `tests/test_state.py` | Round-Trip, Mapping-Suche, Pending bestätigen und verwerfen, atomares Schreiben, Fehler beim Ersetzen, beschädigter Zustand, Token nicht in der Datei |
-| `tests/test_end_to_end.py` | Sechs Szenarien gegen den strikten Mock: `204`, Happy Path mit Provisionierung/Ack/Evidence-`202`, Retry mit byte-identischem Body und gleichem Key, Zero Pass und partielle Runden, Token-Abwesenheit in Log/State/Requests, negativer Validator |
+| `tests/test_end_to_end.py` | Neun Szenarien gegen den strikten Mock: `204`, Happy Path mit Provisionierung/Ack/Evidence-`202`, Retry mit byte-identischem Body und gleichem Key, Zero Pass und partielle Runden, Token-Abwesenheit in Log/State/Requests, negativer Validator, FIRST_LAP, blockierter 400-Body, kein Wiederverwenden eines Heats mit gespeicherten Rennen |
 | `tests/mock_timing_server.py` | Standardbibliothek-HTTP-Server auf `127.0.0.1:0` mit strikter Ack-/Evidence-Prüfung, Idempotenz-Replay, Fehlerinjektion und Request-Journal |
 | `tests/fake_rh.py` | In-Memory-RHAPI mit Konfiguration, Raceclass/Heat/Slots, Piloten, aktivem Frequenzset und `save_race` inklusive Pilotruns, Runden und `by_race_time`-Rängen |
 
-Der End-to-End-Test startet den Mock-Server auf einem freien Port und beendet ihn in `tearDown`; er schreibt seine Belege unter `qa/<timestamp>/` (`requests.jsonl`, `plugin.log`, beim Retry zusätzlich `state.json` und `state-after-503.json`). `qa/` ist wie `HANDOFF-*.md` und `REVIEW-*.md` nicht versioniert.
+Der End-to-End-Test startet den Mock-Server auf einem freien Port und beendet ihn in `tearDown`; er schreibt seine Belege unter `qa/<timestamp>/` bzw. `qa/<szenario>-<timestamp>/` (`requests.jsonl`, `plugin.log`; beim Retry zusätzlich `state.json` und `state-after-503.json`, beim blockierten Upload `state.json`). `qa/` ist wie `HANDOFF-*.md` und `REVIEW-*.md` nicht versioniert.
 
 ## 14. Dateien
 

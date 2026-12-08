@@ -68,7 +68,8 @@ class Provisioner:
         heat = self._find_heat(heat_name, raceclass_id)
         if heat is None:
             heat = self._create_heat(heat_name, raceclass_id)
-            self.logger.info("created heat %s in class %s", heat_name, raceclass_id)
+            self.logger.info("created heat %s in class %s", getattr(heat, "name", heat_name),
+                             raceclass_id)
         heat_id = _object_id(heat, "HEAT_CREATE_FAILED")
         slots = self._seat_slots(heat_id)
         frequencies, frequency_set_id = self._read_frequency_set()
@@ -85,11 +86,14 @@ class Provisioner:
             seats.append(ProvisionedSeat(node, str(node), pilot_id))
             if assignment_slot.frequency_mhz is not None:
                 frequency_changed = self._apply_frequency(
-                    frequencies, node, assignment_slot.frequency_mhz, assignment_slot.channel
+                    frequencies, node, assignment_slot.frequency_mhz,
+                    assignment_slot.channel, assignment_slot.band
                 ) or frequency_changed
         if frequency_changed:
             self._write_frequency_set(frequency_set_id, frequencies)
-        self.rhapi.ui.broadcast_heats()
+        self._broadcast("broadcast_pilots")
+        self._broadcast("broadcast_raceclasses")
+        self._broadcast("broadcast_heats")
         self.logger.info("provisioned heat %s with %s seats", heat_id, len(seats))
         return ProvisionedHeat(heat_id, tuple(seats))
 
@@ -112,14 +116,30 @@ class Provisioner:
         for heat in self.rhapi.db.heats or ():
             if getattr(heat, "name", None) != heat_name:
                 continue
-            if _heat_raceclass_id(heat) == raceclass_id:
+            if _heat_raceclass_id(heat) == raceclass_id and not self._heat_has_saved_races(heat):
                 return heat
         return None
+
+    def _heat_has_saved_races(self, heat: object) -> bool:
+        try:
+            return bool(self.rhapi.db.races_by_heat(int(getattr(heat, "id"))))
+        except _DB_FAILURES:
+            return True
+
+    def _unique_heat_name(self, base: str) -> str:
+        names = {getattr(heat, "name", None) for heat in self.rhapi.db.heats or ()}
+        if base not in names:
+            return base
+        index = 2
+        while "%s #%s" % (base, index) in names:
+            index += 1
+        return "%s #%s" % (base, index)
 
     def _create_heat(self, heat_name: str, raceclass_id: int) -> object:
         try:
             created = self.rhapi.db.heat_add(
-                name=heat_name, raceclass=raceclass_id, auto_frequency=False
+                name=self._unique_heat_name(heat_name), raceclass=raceclass_id,
+                auto_frequency=False
             )
         except _DB_FAILURES as error:
             raise ProvisionError("HEAT_CREATE_FAILED", "cannot create the FPVOOE heat") from error
@@ -173,18 +193,20 @@ class Provisioner:
         return frequencies, set_id
 
     def _apply_frequency(self, frequencies: dict, node: int, frequency_mhz: int,
-                         channel: Optional[int]) -> bool:
+                         channel: Optional[int], band: Optional[str]) -> bool:
         for key in ("f", "b", "c"):
-            if node >= len(frequencies[key]):
-                raise ProvisionError("FREQUENCY_SET_UNREADABLE",
-                                     "frequency set has no entry for node %s" % node)
+            values = frequencies[key]
+            while len(values) <= node:
+                values.append(0 if key == "f" else None)
         frequencies["f"][node] = int(frequency_mhz)
-        frequencies["b"][node] = RACEBAND
-        mapped = _channel_for(frequency_mhz)
-        if mapped is None and isinstance(channel, int) and not isinstance(channel, bool):
-            mapped = channel if 1 <= channel <= 8 else None
-        if mapped is not None:
-            frequencies["c"][node] = mapped
+        raceband = _raceband_designation(band, frequency_mhz)
+        if raceband is not None:
+            frequencies["b"][node] = raceband
+            mapped = _channel_for(frequency_mhz)
+            if mapped is None and isinstance(channel, int) and not isinstance(channel, bool):
+                mapped = channel if 1 <= channel <= 8 else None
+            if mapped is not None:
+                frequencies["c"][node] = mapped
         return True
 
     def _write_frequency_set(self, set_id: int, frequencies: dict) -> None:
@@ -193,6 +215,11 @@ class Provisioner:
             self.rhapi.db.frequencyset_alter(set_id, frequencies=payload)
         except _DB_FAILURES as error:
             raise ProvisionError("FREQUENCY_SET_WRITE_FAILED", "cannot update the frequency set") from error
+
+    def _broadcast(self, name: str) -> None:
+        function = getattr(self.rhapi.ui, name, None)
+        if callable(function):
+            function()
 
 
 def _object_id(value: object, code: str) -> int:
@@ -218,4 +245,12 @@ def _channel_for(frequency_mhz: int) -> Optional[int]:
     for mhz, channel in FREQUENCY_CHANNELS:
         if mhz == frequency_mhz:
             return channel
+    return None
+
+
+def _raceband_designation(band: Optional[str], frequency_mhz: int) -> Optional[str]:
+    if _channel_for(frequency_mhz) is not None:
+        return RACEBAND
+    if isinstance(band, str) and band.strip().lower() in ("r", "raceband"):
+        return RACEBAND
     return None
