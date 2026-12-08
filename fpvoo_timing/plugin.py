@@ -56,18 +56,27 @@ class Plugin:
         self.heat_advance_none = heat_advance_none
         self.logger = logger or logging.getLogger("fpvoo_timing")
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.state = StateStore(Path(state_path))
         self.provisioner = Provisioner(rhapi, assign_method, heat_advance_none, self.logger)
-        self.evidence = EvidenceService(
-            rhapi, self.state, self.logger, self.clock, self._delivery_client,
-            monotonic=monotonic,
-        )
+        self.state = None
+        self.evidence = None
+        try:
+            self.state = StateStore(Path(state_path))
+        except StateError as error:
+            self.logger.error("state file unusable code=%s; bridge disabled until fixed", error.code)
+        if self.state is not None:
+            self.evidence = EvidenceService(
+                rhapi, self.state, self.logger, self.clock, self._delivery_client,
+                monotonic=monotonic,
+            )
         self._stop_event = threading.Event()
         self._greenlet = None
         self._missing_config_logged = False
 
     def run_forever(self) -> None:
         """Poll until :meth:`stop` is called, surviving any single cycle failure."""
+        if self.evidence is None:
+            self.logger.error("FPVOOE bridge not started: state file unusable")
+            return
         self.logger.info("FPVOOE bridge started")
         while not self._stop_event.is_set():
             try:
@@ -89,6 +98,9 @@ class Plugin:
         """Spawn the poll loop once and return its greenlet."""
         if self._greenlet is not None:
             return self._greenlet
+        if self.evidence is None:
+            self.logger.error("FPVOOE bridge not started: state file unusable")
+            return None
         import gevent
 
         self._greenlet = gevent.spawn(self.run_forever)
@@ -96,6 +108,8 @@ class Plugin:
 
     def poll_once(self) -> None:
         """Fetch the next assignment once and provision it when it is new."""
+        if self.state is None:
+            return
         settings = self._settings()
         if not settings.enabled:
             self.logger.debug("FPVOOE bridge is disabled")
@@ -126,10 +140,14 @@ class Plugin:
 
     def deliver_pending(self) -> None:
         """Resend every pending evidence body with its frozen idempotency key."""
+        if self.evidence is None:
+            return
         self.evidence.deliver_pending()
 
     def on_laps_save(self, args: object) -> None:
         """Turn one saved RotorHazard race into a pending evidence upload."""
+        if self.evidence is None:
+            return
         self.evidence.on_laps_save(args)
 
     def _settings(self) -> _Settings:
@@ -201,7 +219,7 @@ class Plugin:
             response = client.post(path, body_bytes=_json_bytes(body))
         except TransportError as error:
             self._log_transport("POST", path, error)
-            return None
+            return error.status
         self.logger.info("ack assignment=%s heat=%s status=%s",
                          assignment_id, provisioned.heat_id, response.status)
         return response.status

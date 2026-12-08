@@ -78,12 +78,12 @@ class Lap:
 
 @dataclass
 class SavedPilotRace:
-    """One pilot run inside a saved race."""
+    """One pilot run inside a saved race; ``pilot_id`` may be ``None``."""
 
     id: int
     race_id: int
     node_index: int
-    pilot_id: int
+    pilot_id: Optional[int]
 
 
 @dataclass
@@ -223,6 +223,8 @@ class FakeDB:
                 return {"by_race_time": [], "raceformat": None}
             rows = []
             for run in self.pilotruns_by_race(race.id):
+                if run.pilot_id is None:
+                    continue
                 laps = [lap for lap in self._laps.get(run.id, ()) if not lap.deleted]
                 rows.append({
                     "pilot_id": run.pilot_id,
@@ -253,8 +255,6 @@ class FakeDB:
             race = SavedRaceMeta(next(self._ids), int(heat_id), int(format_id))
             self._races[race.id] = race
             for slot in self._slots.get(int(heat_id), ()):
-                if slot.pilot_id is None:
-                    continue
                 run = SavedPilotRace(next(self._ids), race.id, slot.node_index, slot.pilot_id)
                 self._runs[run.id] = run
                 self._laps[run.id] = [

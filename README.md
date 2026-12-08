@@ -83,11 +83,11 @@ Scheitert die Provisionierung, sendet das Plugin eine `failed`-Quittung mit gek�
 
 Frequenzen werden nur für Slots gesetzt, die im Assignment ein `frequencyMHz` tragen. Geschrieben wird der Eintrag am selben Index im aktiven Frequenzset: `f` auf die Frequenz, `b` auf `R`, `c` auf den passenden Raceband-Kanal. Die Zuordnung lautet 5658 → R1, 5732 → R3, 5843 → R6, 5917 → R8. Liegt die Frequenz außerhalb dieser vier Werte, aber das Assignment nennt Band `raceband`, setzt das Plugin `b` auf `R` und `c` aus `channel`, sofern er zwischen 1 und 8 liegt. Ohne Raceband-Angabe wird nur `f` gesetzt; `b` und `c` bleiben unverändert. Zu kurze Listen im Frequenzset werden bis zum Node-Index mit `0` (Frequenz) beziehungsweise `null` (Band/Kanal) aufgefüllt. Andere Nodes und Ein-/Ausstiegswerte bleiben unverändert.
 
-Das ist ein bewusster globaler Seiteneffekt: Das aktive Frequenzset gehört der RotorHazard-Instanz, nicht dem einzelnen Heat. Die Änderung wirkt daher auf jeden Heat, der danach mit diesem Set geflogen wird. Nach dem Provisionieren ruft das Plugin immer `broadcast_heats()` auf, auch wenn keine Frequenz geändert wurde.
+Das ist ein bewusster globaler Seiteneffekt: Das aktive Frequenzset gehört der RotorHazard-Instanz, nicht dem einzelnen Heat. Die Änderung wirkt daher auf jeden Heat, der danach mit diesem Set geflogen wird. Nach dem Provisionieren ruft das Plugin `broadcast_pilots()`, `broadcast_raceclasses()` und `broadcast_heats()` auf, auch wenn keine Frequenz geändert wurde.
 
 ## 8. Messwerte
 
-Das Plugin liest die nicht gelöschten Durchflüge eines Piloten, sortiert sie nach `lap_time_stamp` und wertet `lap_time` als Millisekunden. Die Startart kommt aus dem Race-Format: `start_behavior == "first_lap"` bedeutet FIRST_LAP, alles andere gilt als Standardstart.
+Das Plugin liest die nicht gelöschten Durchflüge eines Piloten, sortiert sie nach `lap_time_stamp` und wertet `lap_time` als Millisekunden. Die Startart kommt aus dem Race-Format: `start_behavior` ist `StartBehavior.FIRST_LAP` (Integer `1`) bei FIRST_LAP, alles andere gilt als Standardstart.
 
 | Startart | Auswertung |
 |---|---|
@@ -150,7 +150,7 @@ Nach `LAPS_SAVE` wird die Evidence sofort eingereiht und zugestellt. Zusätzlich
 | `404`, `410` | Endgültig verworfen, Warnung im Log |
 | `400`, `413`, `415`, `422` | Blockiert: Body bleibt unter `blockedReason` in `fpvoo_timing_state.json`, kein automatischer Retry, Fehler im Log |
 | `401`, `403`, `429`, `5xx` | Bleibt offen, neuer Versuch im nächsten Zyklus; `Retry-After` wird beachtet, sonst 7 s; die Schleife stoppt für diesen Zyklus |
-| `408`, `425` | Bleibt offen, nächster Eintrag wird weiter versucht |
+| `408`, `425` | Bleibt offen; der nächste Versuch folgt nach dem 7-s-Gate |
 | Netzwerkfehler | Bleibt offen, neuer Versuch im nächsten Zyklus |
 | Andere `4xx` (zum Beispiel `405`, `414`) | Endgültig verworfen, Warnung im Log |
 
@@ -176,7 +176,7 @@ Ein `409 EVIDENCE_ALREADY_EXISTS` bedeutet, dass der Server den Lauf bereits als
 | Token-Gültigkeit | 7 oder 30 Tage, höchstens zwei aktive Tokens | API v1 |
 | Evidence-Body | höchstens 1.048.576 Bytes | API v1 |
 
-Das Plugin hat keinen eigenen Rate-Limiter. Bei 3 Sekunden Poll sind das rund 20 Abfragen pro Minute, deutlich unter 120. Evidence wird nur bei gespeicherten Läufen eingereicht. Antwortet der Server mit `429`, wartet das Plugin auf den nächsten Zyklus und nutzt kein `Retry-After` aus.
+Das Plugin hat keinen eigenen Rate-Limiter. Bei 3 Sekunden Poll sind das rund 20 Abfragen pro Minute, deutlich unter 120. Evidence wird nur bei gespeicherten Läufen eingereicht. Antwortet der Server mit `429`, wartet das Plugin mindestens 7 s und beachtet ein `Retry-After` des Servers.
 
 ## 11. Bewusste Nicht-Ziele
 
@@ -225,14 +225,14 @@ cd /path/to/rotorhazard-fpvracemanager-plugin
 python3 -m unittest discover -s tests -v
 ```
 
-Der Lauf umfasst 59 Tests in vier Modulen; die beiden Test-Doubles liegen neben den Tests:
+Der Lauf umfasst 62 Tests in vier Modulen; die beiden Test-Doubles liegen neben den Tests:
 
 | Datei | Prüft |
 |---|---|
 | `tests/test_evidence.py` | Assignment-Parsing, Pflichtfelder, doppelte Slots, Envelope-Form, striktes JSON ohne `null`, Slot-Reihenfolge, stabile Bytes, Idempotency-Key |
 | `tests/test_observations.py` | Holeshot und Runden beim Standardstart, FIRST_LAP, Zero Pass, partielle Runden, gelöschte Durchflüge, ungültige und zu lange Runden, Kürzung, Position 1 bis 4, Node-Fallback |
 | `tests/test_state.py` | Round-Trip, Mapping-Suche, Pending bestätigen und verwerfen, atomares Schreiben, Fehler beim Ersetzen, beschädigter Zustand, Token nicht in der Datei |
-| `tests/test_end_to_end.py` | Neun Szenarien gegen den strikten Mock: `204`, Happy Path mit Provisionierung/Ack/Evidence-`202`, Retry mit byte-identischem Body und gleichem Key, Zero Pass und partielle Runden, Token-Abwesenheit in Log/State/Requests, negativer Validator, FIRST_LAP, blockierter 400-Body, kein Wiederverwenden eines Heats mit gespeicherten Rennen |
+| `tests/test_end_to_end.py` | Elf Szenarien gegen den strikten Mock: `204`, Happy Path mit Provisionierung/Ack/Evidence-`202`, Retry mit byte-identischem Body und gleichem Key, Zero Pass und partielle Runden, Token-Abwesenheit in Log/State/Requests, negativer Validator, FIRST_LAP, blockierter 400-Body, kein Wiederverwenden eines Heats mit gespeicherten Rennen, terminaler 409-Ack, unbrauchbarer State ohne Absturz |
 | `tests/mock_timing_server.py` | Standardbibliothek-HTTP-Server auf `127.0.0.1:0` mit strikter Ack-/Evidence-Prüfung, Idempotenz-Replay, Fehlerinjektion und Request-Journal |
 | `tests/fake_rh.py` | In-Memory-RHAPI mit Konfiguration, Raceclass/Heat/Slots, Piloten, aktivem Frequenzset und `save_race` inklusive Pilotruns, Runden und `by_race_time`-Rängen |
 

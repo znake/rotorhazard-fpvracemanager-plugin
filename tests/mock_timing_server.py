@@ -125,6 +125,7 @@ class MockTimingServer:
         self._idempotent: Dict[str, dict] = {}
         self._candidates: Dict[str, dict] = {}
         self._fail_next_evidence: Optional[Tuple[int, str]] = None
+        self._fail_next_ack: Optional[Tuple[int, str]] = None
         self._lock = threading.Lock()
         self._httpd = _MockHTTPServer(("127.0.0.1", 0), _RequestHandler, self)
         host, port = self._httpd.server_address[:2]
@@ -174,6 +175,11 @@ class MockTimingServer:
         """Make exactly the next evidence POST answer ``status``/``code``."""
         with self._lock:
             self._fail_next_evidence = (int(status), str(code))
+
+    def fail_next_ack(self, status: int, code: str) -> None:
+        """Make exactly the next ack POST answer ``status``/``code``."""
+        with self._lock:
+            self._fail_next_ack = (int(status), str(code))
 
     def write_requests_jsonl(self, path: Path) -> Path:
         """Write one JSON object per request without duplicating raw bytes."""
@@ -244,6 +250,12 @@ class MockTimingServer:
         return isinstance(value, str) and value.strip() == "Bearer " + self.token
 
     def _handle_ack(self, assignment_id: str, headers: object, body: bytes) -> Tuple[int, Optional[dict]]:
+        with self._lock:
+            failure = self._fail_next_ack
+            self._fail_next_ack = None
+        if failure is not None:
+            status, code = failure
+            return status, {"code": code, "status": status}
         if not self._authorized(headers):
             return 401, {"code": "UNAUTHENTICATED", "status": 401}
         with self._lock:
@@ -476,8 +488,8 @@ def _validate_evidence(payload: dict, path_assignment_id: str, assignment: dict)
     if laps_per_heat is None:
         return "assignment heat format is malformed"
     rows = payload["rows"]
-    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_SEATS:
-        return "rows must be a list of 1..%s objects" % MAX_SEATS
+    if not isinstance(rows, list) or not 0 <= len(rows) <= MAX_SEATS:
+        return "rows must be a list of 0..%s objects" % MAX_SEATS
     covered: List[int] = []
     for index, row in enumerate(rows):
         error = _validate_row(row, assignment_slots, slot_by_profile, laps_per_heat)

@@ -46,6 +46,10 @@ AID_G = "07000000-0000-4000-8000-000000000007"
 RID_G = "71717171-8888-4888-8888-777777777777"
 AID_I = "09000000-0000-4000-8000-000000000009"
 RID_I = "91919191-9999-4999-8999-999999999999"
+AID_J = "0c000000-0000-4000-8000-00000000000a"
+RID_J = "c2c2c2c2-aaaa-4aaa-8aaa-cccccccccccc"
+AID_K = "0d000000-0000-4000-8000-00000000000a"
+RID_K = "d2d2d2d2-bbbb-4bbb-8bbb-dddddddddddd"
 
 SLOT_PROFILES = (
     ("aa000001-0000-4000-8000-000000000001", "Alpha", 1, 5658),
@@ -332,6 +336,8 @@ class EndToEndTestCase(unittest.TestCase):
             self.state_path.read_text(encoding="utf-8"), encoding="utf-8"
         )
 
+        self.plugin.deliver_pending()
+        self.assertEqual(len(self._evidence_requests(AID_C)), 1)
         self.monotonic_value += 7.0
         self.plugin.deliver_pending()
 
@@ -458,6 +464,20 @@ class EndToEndTestCase(unittest.TestCase):
                 self.assertEqual(status, 400, label)
                 self.assertEqual(body["code"], "VALIDATION_FAILED")
 
+        self.server.push_assignment(self._assignment(AID_K, RID_K))
+        all_unobserved = {
+            "protocolVersion": 1,
+            "assignmentId": AID_K,
+            "lineupHash": LINEUP_HASH,
+            "rows": [],
+            "unobservedSlots": [0, 1, 2, 3],
+        }
+        status, body = self._post_evidence(
+            AID_K, all_unobserved, "fpvoo-%s-all-unobserved" % AID_K
+        )
+        self.assertEqual(status, 202)
+        self.assertEqual(body["state"], "candidate")
+
         key = "fpvoo-%s-valid-key" % AID_F
         status, body = self._post_evidence(AID_F, valid, key)
         self.assertEqual(status, 202)
@@ -561,6 +581,43 @@ class EndToEndTestCase(unittest.TestCase):
             old_slots,
         )
         second.stop()
+
+    def test_j_rejected_ack_is_terminal(self) -> None:
+        self.server.push_assignment(self._assignment(AID_J, RID_J, heat_number=12))
+        self._start_plugin()
+        self.server.fail_next_ack(409, "ASSIGNMENT_SUPERSEDED")
+        self.plugin.poll_once()
+
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertIn(AID_J, state["mappings"])
+        self.assertIn("ACK_REJECTED", state["mappings"][AID_J]["failedReason"])
+        heats = len(self.rh.db.heats)
+        acks = len([r for r in self.server.requests if r["path"].endswith("/ack")])
+
+        self.plugin.poll_once()
+
+        self.assertEqual(len(self.rh.db.heats), heats)
+        self.assertEqual(len([r for r in self.server.requests if r["path"].endswith("/ack")]), acks)
+
+    def test_k_corrupt_state_disables_bridge_without_crashing(self) -> None:
+        self.state_path.write_text("{", encoding="utf-8")
+        logger = logging.getLogger("fpvoo_timing.e2e.corrupt.%s" % uuid.uuid4().hex[:8])
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+
+        with self.assertLogs(logger, level="ERROR") as captured:
+            plugin = Plugin(
+                self.rh,
+                assign_method="assign",
+                heat_advance_none="none",
+                state_path=self.state_path,
+                logger=logger,
+                monotonic=self._monotonic,
+            )
+            plugin.poll_once()
+
+        self.assertEqual(self.server.requests, [])
+        self.assertIn("state file unusable", "\n".join(captured.output))
 
 
 if __name__ == "__main__":

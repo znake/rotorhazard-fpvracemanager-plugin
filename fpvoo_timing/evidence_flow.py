@@ -159,6 +159,9 @@ class EvidenceService:
     def _pilot_runs(self, saved_race_id: int) -> list:
         runs = []
         for run in self.rhapi.db.pilotruns_by_race(saved_race_id) or ():
+            pilot_id = getattr(run, "pilot_id", None)
+            if pilot_id is None:
+                continue
             run_id = int(getattr(run, "id"))
             laps = tuple(
                 RhLap(int(round(float(getattr(lap, "lap_time")))),
@@ -167,15 +170,18 @@ class EvidenceService:
                 for lap in self.rhapi.db.laps_by_pilotrun(run_id) or ()
             )
             runs.append(RhPilotRun(run_id, int(getattr(run, "node_index")),
-                                   int(getattr(run, "pilot_id")), laps))
+                                   int(pilot_id), laps))
         return runs
 
     def _result_rows(self, saved_race_id: int) -> list:
         results = self.rhapi.db.race_results(saved_race_id) or {}
         rows = []
         for raw in results.get("by_race_time", []) or []:
+            pilot_id = raw.get("pilot_id")
+            if pilot_id is None:
+                continue
             rows.append(RhResultRow(
-                pilot_id=int(raw["pilot_id"]),
+                pilot_id=int(pilot_id),
                 node=int(raw.get("node", 0) or 0),
                 laps=int(raw.get("laps", 0) or 0),
                 total_time_raw=int(raw.get("total_time_raw", 0) or 0),

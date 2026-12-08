@@ -188,6 +188,17 @@ class EvidenceBodyTests(unittest.TestCase):
         self.assertEqual(payload["unobservedSlots"], [2])
         self.assertEqual([row["slot"] for row in payload["rows"]], [0, 1])
 
+    def test_all_unobserved_slots_produce_empty_rows(self) -> None:
+        rows = build_evidence_bytes(
+            self.assignment,
+            [observation(slot, observed=False) for slot in range(3)],
+            MEASURED_AT,
+        )
+        payload = json.loads(rows)
+
+        self.assertEqual(payload["rows"], [])
+        self.assertEqual(payload["unobservedSlots"], [0, 1, 2])
+
     def test_body_is_strict_with_no_null_or_unknown_fields(self) -> None:
         rows = build_evidence_bytes(
             self.assignment,
