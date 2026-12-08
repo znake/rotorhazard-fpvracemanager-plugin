@@ -47,7 +47,7 @@ Die vier Optionen werden beim Start in RotorHazard registriert. Der Loop liest s
 | `fpvoo_poll_interval_s` | `FPVOOE` | `BASIC_INT` | `3` | Sekunden zwischen zwei Assignment-Abfragen; wird auf 1 bis 60 begrenzt |
 | `fpvoo_enabled` | `FPVOOE` | `CHECKBOX` | `True` | Schalter für Poll und Evidence-Zustellung |
 
-Der Token liegt im Abschnitt `SECRETS`, nicht in `FPVOOE`. Er wird nur im Speicher gehalten und pro Zyklus aus der Konfiguration gelesen. Weder `state.json` noch Logzeilen enthalten den Token; die Transportklasse gibt ihn auch in ihrer Repräsentation nicht aus. Fehlen URL oder Token, loggt das Plugin einmalig `FPVOOE bridge needs a base URL and timing token` und wartet.
+Der Token liegt im Abschnitt `SECRETS`, nicht in `FPVOOE`. Er wird nur im Speicher gehalten und pro Zyklus aus der Konfiguration gelesen. Weder `fpvoo_timing_state.json` noch Logzeilen enthalten den Token; die Transportklasse gibt ihn auch in ihrer Repräsentation nicht aus. Fehlen URL oder Token, loggt das Plugin einmalig `FPVOOE bridge needs a base URL and timing token` und wartet.
 
 ## 5. Token anlegen
 
@@ -148,7 +148,7 @@ Nach `LAPS_SAVE` wird die Evidence sofort eingereiht und zugestellt. Zusätzlich
 | `409 EVIDENCE_ALREADY_EXISTS` | Wie zugestellt: markieren und entfernen |
 | `409 IDEMPOTENCY_MISMATCH`, `409 ASSIGNMENT_SUPERSEDED`, `409 LINEUP_MISMATCH`, `409 CONFLICT` | Endgültig verworfen, Warnung im Log |
 | `404`, `410` | Endgültig verworfen, Warnung im Log |
-| `400`, `413`, `415`, `422` | Blockiert: Body bleibt unter `blockedReason` in `state.json`, kein automatischer Retry, Fehler im Log |
+| `400`, `413`, `415`, `422` | Blockiert: Body bleibt unter `blockedReason` in `fpvoo_timing_state.json`, kein automatischer Retry, Fehler im Log |
 | `401`, `403`, `429`, `5xx` | Bleibt offen, neuer Versuch im nächsten Zyklus; `Retry-After` wird beachtet, sonst 7 s; die Schleife stoppt für diesen Zyklus |
 | `408`, `425` | Bleibt offen, nächster Eintrag wird weiter versucht |
 | Netzwerkfehler | Bleibt offen, neuer Versuch im nächsten Zyklus |
@@ -156,7 +156,7 @@ Nach `LAPS_SAVE` wird die Evidence sofort eingereiht und zugestellt. Zusätzlich
 
 Ein `409 EVIDENCE_ALREADY_EXISTS` bedeutet, dass der Server den Lauf bereits als Kandidat hat. Das Plugin behandelt das als Erfolg, weil ein erneuter Upload nichts ändern würde. Evidence wird höchstens einmal alle 7 Sekunden versucht (rund 8,5 Uploads pro Minute, unter dem Limit von 10); ein `Retry-After` des Servers verlängert diese Pause.
 
-`state.json` nur löschen, wenn auch die zugehörigen RotorHazard-Daten zurückgesetzt werden. Sonst kann ein alter `heatId` auf einen neu vergebenen Heat zeigen; die daraus gebaute Evidence passt nicht zum aktuellen Assignment und wird vom Server mit `409` oder `410` abgelehnt. Bei einer reinen Plugin-Aktualisierung die Datei behalten. Ist sie beschädigt oder hat sie eine unbekannte Version, startet der Zustandsspeicher nicht; dann Datei sichern, entfernen und RotorHazard neu starten.
+`fpvoo_timing_state.json` nur löschen, wenn auch die zugehörigen RotorHazard-Daten zurückgesetzt werden. Sonst kann ein alter `heatId` auf einen neu vergebenen Heat zeigen; die daraus gebaute Evidence passt nicht zum aktuellen Assignment und wird vom Server mit `409` oder `410` abgelehnt. Bei einer reinen Plugin-Aktualisierung die Datei behalten. Ist sie beschädigt oder hat sie eine unbekannte Version, startet der Zustandsspeicher nicht; dann Datei sichern, entfernen und RotorHazard neu starten.
 
 ## 10. Grenzen
 
@@ -198,13 +198,13 @@ Das Plugin hat keinen eigenen Rate-Limiter. Bei 3 Sekunden Poll sind das rund 20
 | Poll oder Evidence liefert `403 TIMING_MODE_DISABLED` | Das Rennen steht nicht auf „Externer Timer“; Modus in den Renn-Infos umstellen, danach neuen Token erzeugen |
 | `403 ORIGIN_NOT_ALLOWED` | Tritt nur auf, wenn ein `Origin`-Header gesendet wird. Dieses Plugin sendet keinen; Ursache liegt dann außerhalb des Plugins |
 | Evidence wird mit `410` verworfen | Assignment ist abgelaufen; solange der Heat aktiv ist, holt der nächste Poll einen neuen Lauf |
-| Evidence wird mit `409 IDEMPOTENCY_MISMATCH` verworfen | Derselbe Schlüssel wurde mit anderen Bytes verwendet; `state.json` nicht bearbeiten, Lauf neu fliegen lassen |
+| Evidence wird mit `409 IDEMPOTENCY_MISMATCH` verworfen | Derselbe Schlüssel wurde mit anderen Bytes verwendet; `fpvoo_timing_state.json` nicht bearbeiten, Lauf neu fliegen lassen |
 | Evidence wird mit `409 ASSIGNMENT_SUPERSEDED` verworfen | Der Lauf wurde ersetzt; die Rennleitung muss den neuen Lauf fliegen |
-| Evidence bleibt mit `blockedReason` liegen | Der Server hat den Envelope mit `400`/`413`/`415`/`422` abgelehnt; der Body ist in `state.json` aufbewahrt, wird aber nicht automatisch wiederholt. Ursache beheben und den Eintrag nach Absprache entfernen |
+| Evidence bleibt mit `blockedReason` liegen | Der Server hat den Envelope mit `400`/`413`/`415`/`422` abgelehnt; der Body ist in `fpvoo_timing_state.json` aufbewahrt, wird aber nicht automatisch wiederholt. Ursache beheben und den Eintrag nach Absprache entfernen |
 | Provisionierung scheitert mit `NODE_MISSING` | Der Heat hat den benötigten Node nicht; RotorHazard-Konfiguration prüfen |
 | Provisionierung scheitert mit `FREQUENCY_SET_UNREADABLE` | Kein aktives Frequenzset oder unerwartetes Format; Frequenzset in RotorHazard prüfen und neu setzen |
 | Heat wird angelegt, aber es kommt keine Evidence | Der Lauf wurde in einem anderen Heat gestartet oder nie gespeichert. Es zählt nur `LAPS_SAVE` eines Laufs, dessen `heat_id` zu einem gespeicherten Mapping passt |
-| `state.json` verhindert den Start | Datei ist leer, kein gültiges JSON, Version ungleich 1 oder ein Datensatz ist unvollständig; Datei sichern und entfernen, dann neu starten. Nur zusammen mit den zugehörigen RotorHazard-Daten löschen |
+| `fpvoo_timing_state.json` verhindert den Start | Datei ist leer, kein gültiges JSON, Version ungleich 1 oder ein Datensatz ist unvollständig; Datei sichern und entfernen, dann neu starten. Nur zusammen mit den zugehörigen RotorHazard-Daten löschen |
 | Evidence bleibt dauerhaft offen | `401`, `403`, `429`, `5xx` oder Netzwerkfehler; Token, Modus und Erreichbarkeit prüfen. Das Plugin wiederholt im nächsten Zyklus mit denselben Bytes |
 
 Nützliche Logzeilen:
